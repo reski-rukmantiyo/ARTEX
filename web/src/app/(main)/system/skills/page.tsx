@@ -372,6 +372,8 @@ export default function SkillsPage() {
     try {
       const r = await api.uploadSkill(file, overwrite);
       toast.success(t("Skill installed: {name} ({count} files)", { name: r.name, count: r.files }));
+      // An uploaded skill is visible to no agent yet: open it on its visibility toggles.
+      setSelected({ skill: r.name, path: null });
       load();
     } catch (e) {
       const msg = (e as Error).message;

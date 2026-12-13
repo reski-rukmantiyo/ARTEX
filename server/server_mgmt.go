@@ -1441,6 +1441,31 @@ func warnBrokenSkills(dir string) {
 	}
 }
 
+// repairUploadedSkillModes opens up skill directories that an earlier zip upload
+// installed as 0700 (its os.MkdirTemp mode), which the agent's executor could not
+// read. Startup only.
+func repairUploadedSkillModes(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil || fi.Mode().Perm() != 0o700 {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if err := os.Chmod(p, 0o755); err != nil {
+			log.Printf("[skill] %s is mode 0700 and agent processes cannot read it: %v", e.Name(), err)
+			continue
+		}
+		log.Printf("[skill] %s: mode 0700 -> 0755 so agent processes can read it", e.Name())
+	}
+}
+
 // rewriteSkillFrontmatter parses the SKILL.md YAML frontmatter and replaces the
 // fields given as non-nil pointers. The instruction body (after the closing ---) is
 // preserved verbatim. Returns an error if the file has no recognisable frontmatter.
@@ -1681,7 +1706,12 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		out, err := os.Create(dst)
+		// Keep the archive's executable bits: skills call ${SKILL_DIR}/scripts/... directly.
+		mode := os.FileMode(0o644)
+		if f.Mode()&0o111 != 0 {
+			mode = 0o755
+		}
+		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 		if err != nil {
 			rc.Close()
 			writeErr(w, 500, err.Error())
@@ -1705,6 +1735,11 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// MkdirTemp made tmp 0700; agent shells run as the executor and must read it.
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		writeErr(w, 500, "installation failed: "+err.Error())
+		return
+	}
 	if overwrite {
 		_ = os.RemoveAll(skillPath)
 	}

@@ -345,3 +345,42 @@ func TestConfinedFileToolsKeepSDKContract(t *testing.T) {
 		}
 	}
 }
+
+// Skill instructions point at ${SKILL_DIR}/... files. The read-only file tools must
+// reach them; the writing tools and links out of the skill tree must not.
+func TestConfinedToolsReadSkillDir(t *testing.T) {
+	f := newConfinedFixture(t)
+	skills := t.TempDir()
+	ref := filepath.Join(skills, "my-skill", "references", "a.md")
+	if err := os.MkdirAll(filepath.Dir(ref), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ref, []byte("skill reference\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.secret, filepath.Join(skills, "my-skill", "leak")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	SetSkillReadRoot(skills)
+	t.Cleanup(func() { SetSkillReadRoot("") })
+
+	if res := f.call(t, "Read", map[string]any{"file_path": ref}); res.IsError || !strings.Contains(res.Flatten(), "skill reference") {
+		t.Fatalf("Read skill file: %s", res.Flatten())
+	}
+	if res := f.call(t, "LS", map[string]any{"path": filepath.Join(skills, "my-skill", "references")}); res.IsError || !strings.Contains(res.Flatten(), "a.md") {
+		t.Fatalf("LS skill dir: %s", res.Flatten())
+	}
+	if res := f.call(t, "Grep", map[string]any{"pattern": "reference", "path": filepath.Join(skills, "my-skill")}); res.IsError || !strings.Contains(res.Flatten(), "a.md") {
+		t.Fatalf("Grep skill dir: %s", res.Flatten())
+	}
+	if res := f.call(t, "Read", map[string]any{"file_path": filepath.Join(skills, "my-skill", "leak")}); !res.IsError || strings.Contains(res.Flatten(), confinedSecret) {
+		t.Fatalf("Read through a link out of the skill tree: %s", res.Flatten())
+	}
+	if res := f.call(t, "Write", map[string]any{"file_path": ref, "content": "x"}); !res.IsError {
+		t.Fatalf("Write into the skill tree succeeded: %s", res.Flatten())
+	}
+	if b, _ := os.ReadFile(ref); string(b) != "skill reference\n" {
+		t.Fatalf("skill file changed: %q", b)
+	}
+	checkRefusals(t, f)
+}

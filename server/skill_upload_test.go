@@ -74,6 +74,7 @@ type zipFile struct {
 	body    string
 	method  uint16
 	nonUTF8 bool // write the name bytes as-is (GBK zip)
+	mode    os.FileMode
 }
 
 func buildZip(t *testing.T, files ...zipFile) []byte {
@@ -89,6 +90,9 @@ func buildZip(t *testing.T, files ...zipFile) []byte {
 	})
 	for _, f := range files {
 		h := &zip.FileHeader{Name: f.name, Method: f.method, NonUTF8: f.nonUTF8}
+		if f.mode != 0 {
+			h.SetMode(f.mode)
+		}
 		w, err := zw.CreateHeader(h)
 		if err != nil {
 			t.Fatalf("CreateHeader(%q): %v", f.name, err)
@@ -239,5 +243,58 @@ func TestSkillNameFromFrontmatterQuoted(t *testing.T) {
 	got := skillNameFromFrontmatter([]byte("---\nname: \"chinese-skill\"\ndescription: x\n---\n"))
 	if got != "chinese-skill" {
 		t.Fatalf("name = %q, want chinese-skill", got)
+	}
+}
+
+// Agent shells run as the unprivileged executor, so an installed skill must be
+// readable by others and keep the archive's executable bits.
+func TestUploadSkillReadableByExecutor(t *testing.T) {
+	dir := t.TempDir()
+	data := buildZip(t,
+		zipFile{name: "perm-skill/SKILL.md", body: "---\nname: perm-skill\ndescription: test\n---\nbody\n", method: zip.Deflate},
+		zipFile{name: "perm-skill/scripts/run.sh", body: "#!/bin/sh\necho ok\n", method: zip.Deflate, mode: 0o755},
+		zipFile{name: "perm-skill/references/a.md", body: "ref", method: zip.Deflate, mode: 0o644},
+	)
+	rr, _ := uploadZip(t, dir, "perm-skill.zip", data)
+	if rr.Code != 201 {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
+	}
+	want := map[string]os.FileMode{
+		"":                0o755,
+		"scripts":         0o755,
+		"scripts/run.sh":  0o755,
+		"references/a.md": 0o644,
+	}
+	for rel, mode := range want {
+		fi, err := os.Stat(filepath.Join(dir, "perm-skill", rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fi.Mode().Perm(); got != mode {
+			t.Errorf("%q mode = %v, want %v", rel, got, mode)
+		}
+	}
+}
+
+// Skills an earlier upload left at 0700 are opened up at startup; others are untouched.
+func TestRepairUploadedSkillModes(t *testing.T) {
+	dir := t.TempDir()
+	for name, mode := range map[string]os.FileMode{"old-upload": 0o700, "made-in-ui": 0o750} {
+		if err := os.Mkdir(filepath.Join(dir, name), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repairUploadedSkillModes(dir)
+	for name, want := range map[string]os.FileMode{"old-upload": 0o755, "made-in-ui": 0o750} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fi.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %v, want %v", name, got, want)
+		}
 	}
 }

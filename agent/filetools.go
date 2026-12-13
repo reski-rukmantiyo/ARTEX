@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -49,7 +50,7 @@ func defaultTools(base string) []actool.CoreTool {
 	out := make([]actool.CoreTool, 0, len(all))
 	for _, t := range all {
 		if run, ok := confinedFileToolNames[t.Name()]; ok {
-			t = &confinedFileTool{CoreTool: t, base: base, run: run}
+			t = &confinedFileTool{CoreTool: t, base: base, run: run, readsSkills: skillReadingTools[t.Name()]}
 		}
 		out = append(out, t)
 	}
@@ -60,8 +61,51 @@ func defaultTools(base string) []actool.CoreTool {
 // replaces only Call.
 type confinedFileTool struct {
 	actool.CoreTool
-	base string
-	run  func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
+	base        string
+	run         func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
+	readsSkills bool
+}
+
+// skillReadingTools may open an absolute path under the skill root, so an agent can
+// follow a skill's ${SKILL_DIR}/... references. The writing tools never can.
+var skillReadingTools = map[string]bool{"Read": true, "LS": true, "Glob": true, "Grep": true}
+
+var skillReadRoot atomic.Pointer[string]
+
+// SetSkillReadRoot sets the skill root the read-only file tools may open; "" turns
+// it off.
+func SetSkillReadRoot(dir string) {
+	if dir == "" {
+		skillReadRoot.Store(nil)
+		return
+	}
+	skillReadRoot.Store(&dir)
+}
+
+// open returns the root this call runs in: the skill root when a read-only tool
+// names an absolute path inside it, the run's working directory otherwise.
+func (t *confinedFileTool) open(in json.RawMessage, dir string) (*workRoot, error) {
+	if root := skillReadRoot.Load(); t.readsSkills && root != nil {
+		var p struct {
+			FilePath string `json:"file_path"`
+			Path     string `json:"path"`
+		}
+		_ = json.Unmarshal(in, &p)
+		target := p.FilePath
+		if target == "" {
+			target = p.Path
+		}
+		if filepath.IsAbs(target) {
+			if rel, err := filepath.Rel(*root, filepath.Clean(target)); err == nil && filepath.IsLocal(rel) {
+				r, err := os.OpenRoot(*root)
+				if err != nil {
+					return nil, fmt.Errorf("skill directory: %w", err)
+				}
+				return &workRoot{Root: r, dir: *root}, nil
+			}
+		}
+	}
+	return openWorkRoot(t.base, dir)
 }
 
 func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -77,7 +121,7 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 	// Every file system access of the call, from opening the working directory on,
 	// runs as the executor when the privilege drop is active (filetools_identity.go).
 	idErr := RunAsFileToolIdentity(func() {
-		w, oerr := openWorkRoot(t.base, dir)
+		w, oerr := t.open(in, dir)
 		if oerr != nil {
 			res = actool.Errorf(fmt.Sprintf("Error: %s cannot run: %v", t.Name(), oerr))
 			return

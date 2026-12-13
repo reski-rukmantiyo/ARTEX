@@ -83,7 +83,7 @@ func (s *Server) toolDeleteAssetsByHost() actool.CoreTool {
 
 func (s *Server) toolCreateSkill() actool.CoreTool {
 	return wrTool("create_skill",
-		"Create a new skill (writes SKILL.md, agentskills.io spec). name is lowercase letters/digits/hyphens.",
+		"Create a new skill (writes SKILL.md, agentskills.io spec). name is lowercase letters/digits/hyphens. No agent can use it until the operator grants it per agent on the Skills page.",
 		objSchema(map[string]any{
 			"name":         strParam("skill name (starts with a lowercase letter; letters/digits/hyphens)"),
 			"description":  strParam("skill description (required; what it does / when to use it)"),
@@ -123,7 +123,7 @@ func (s *Server) toolCreateSkill() actool.CoreTool {
 				_ = os.RemoveAll(path)
 				return actool.Errorf(safeFSErr(err)), nil
 			}
-			return actool.Text("skill created: " + a.Name), nil
+			return actool.Text("skill created: " + a.Name + ". No agent can use it yet: tell the operator to grant it to the agents that need it on the Skills page."), nil
 		})
 }
 
