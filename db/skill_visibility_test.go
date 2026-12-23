@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -27,9 +29,9 @@ func skillRowState(t *testing.T, d *DB, agentID int64, skill string) (exists, en
 // TestSkillVisibilityOffIsNotResurrectedBySeed pins the behaviour the seed policy
 // comment already claims: a toggle-off survives the next startup.
 //
-// The seeded map is api-recon -> {pentest, worker}; the agents it names are
-// restored in cleanup so running this suite against a live dev database leaves no
-// changed tool surface behind.
+// The seeded skills are visible to every default agent (skillDefaultAgents); the
+// agents it names are restored in cleanup so running this suite against a live dev
+// database leaves no changed tool surface behind.
 func TestSkillVisibilityOffIsNotResurrectedBySeed(t *testing.T) {
 	const skill = "api-recon"
 	d, err := Open(testDSN(t))
@@ -142,12 +144,45 @@ func TestSkillVisibilityOffIsNotResurrectedBySeed(t *testing.T) {
 	}
 }
 
+// TestBuiltinSkillVisibilityCoversEveryShippedSkill pins the "maximal skill
+// access" policy: every skill directory the repository ships under skills/ has a
+// seed entry, and every entry makes it visible to all default agents — no agent
+// starts out unable to use a skill that exists on disk.
+func TestBuiltinSkillVisibilityCoversEveryShippedSkill(t *testing.T) {
+	entries, err := os.ReadDir(filepath.Join("..", "skills"))
+	if err != nil {
+		t.Skipf("repository skills/ directory not readable from the db package: %v", err)
+	}
+	checked := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join("..", "skills", e.Name(), "SKILL.md")); err != nil {
+			continue // not a skill directory
+		}
+		checked++
+		agents, ok := builtinSkillVisibility[e.Name()]
+		if !ok {
+			t.Fatalf("shipped skill %q has no builtinSkillVisibility entry: it would stay invisible to every agent (add it to the seed map)", e.Name())
+		}
+		for _, want := range skillDefaultAgents {
+			if !slices.Contains(agents, want) {
+				t.Fatalf("builtinSkillVisibility[%q] = %v, want it to include %q", e.Name(), agents, want)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no skill directories found under ../skills; the coverage check is vacuous")
+	}
+}
+
 func TestBuiltinSkillVisibilityIncludesAndroidSurface(t *testing.T) {
 	agents, ok := builtinSkillVisibility["android-surface"]
 	if !ok {
 		t.Fatalf("builtinSkillVisibility missing android-surface: %v", builtinSkillVisibility)
 	}
-	for _, want := range []string{"pentest", "worker"} {
+	for _, want := range skillDefaultAgents {
 		if !slices.Contains(agents, want) {
 			t.Fatalf("builtinSkillVisibility[android-surface] = %v, want %q", agents, want)
 		}
@@ -162,7 +197,7 @@ func TestBuiltinSkillVisibilityIncludesAndroidDevice(t *testing.T) {
 	if !ok {
 		t.Fatalf("builtinSkillVisibility missing android-device: %v", builtinSkillVisibility)
 	}
-	for _, want := range []string{"pentest", "worker"} {
+	for _, want := range skillDefaultAgents {
 		if !slices.Contains(agents, want) {
 			t.Fatalf("builtinSkillVisibility[android-device] = %v, want %q", agents, want)
 		}
@@ -186,7 +221,7 @@ func TestBuiltinSkillVisibilityIncludesGreyboxSource(t *testing.T) {
 	if !ok {
 		t.Fatalf("builtinSkillVisibility missing greybox-source: %v", builtinSkillVisibility)
 	}
-	for _, want := range []string{"pentest", "worker"} {
+	for _, want := range skillDefaultAgents {
 		if !slices.Contains(agents, want) {
 			t.Fatalf("builtinSkillVisibility[greybox-source] = %v, want %q", agents, want)
 		}
@@ -198,7 +233,7 @@ func TestGreyboxSourceSkillVisibilitySeedAndToggleOff(t *testing.T) {
 }
 
 // testSkillVisibilitySeedAndToggleOff checks, for one built-in skill, that
-// startup seeding binds it to pentest and worker and that an explicit
+// startup seeding binds it to every default agent and that an explicit
 // toggle-off survives the next seed.
 func testSkillVisibilitySeedAndToggleOff(t *testing.T, skill string) {
 	d, err := Open(testDSN(t))
@@ -246,14 +281,14 @@ func testSkillVisibilitySeedAndToggleOff(t *testing.T, skill string) {
 
 	// Simulate an existing DB upgraded to a release that ships the skill as
 	// visible by default: deleting rows leaves "never seeded", and startup
-	// seeding must bind both pentest and worker.
+	// seeding must bind every default agent.
 	if err := d.DeleteSkillVisibility(skill); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.seedBuiltinSkillVisibility(); err != nil {
 		t.Fatalf("seedBuiltinSkillVisibility: %v", err)
 	}
-	for _, key := range []string{"pentest", "worker"} {
+	for _, key := range skillDefaultAgents {
 		ag, err := d.GetAgentByKey(key)
 		if err != nil || ag == nil {
 			t.Fatalf("agent %q missing: %v", key, err)

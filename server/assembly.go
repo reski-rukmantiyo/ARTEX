@@ -60,152 +60,152 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 		var extra []actool.CoreTool
 
-		// --- skills & MCP: Auto is a pure orchestration agent and never receives
-		// the Skill meta-tool or MCP execution tools (it dispatches via spawn_task
-		// and manages skills/MCP through platform tools instead). ---
+		// --- skills & MCP: every agent receives its visible skills (packed into one
+		// Skill meta-tool) and its MCP servers — auto included, at full parity: it
+		// reads skill instructions to steer/dispatch well and can use skill-gated
+		// MCPs. The DB visibility rows (agent_skill_visibility / agent_visibility)
+		// are the gate; an agent without them gets nothing extra. ---
 		var reg *skill.Registry
 		var closers []io.Closer
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
-		if agentKey != "auto" {
-			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
-				nameSet := make(map[string]bool, len(names))
-				for _, n := range names {
-					nameSet[n] = true
-				}
-				if allReg, err := loadSkillsConfined(skillDir); err == nil && allReg != nil {
-					reg = skill.NewRegistry()
-					for _, s := range allReg.List() {
-						// match by directory name (Base of Dir), not by skill display Name
-						if s.Dir != "" && nameSet[filepath.Base(s.Dir)] {
-							reg.Add(s)
-						}
+		if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
+			nameSet := make(map[string]bool, len(names))
+			for _, n := range names {
+				nameSet[n] = true
+			}
+			if allReg, err := loadSkillsConfined(skillDir); err == nil && allReg != nil {
+				reg = skill.NewRegistry()
+				for _, s := range allReg.List() {
+					// match by directory name (Base of Dir), not by skill display Name
+					if s.Dir != "" && nameSet[filepath.Base(s.Dir)] {
+						reg.Add(s)
 					}
-					if len(reg.List()) == 0 {
-						reg = nil
+				}
+				if len(reg.List()) == 0 {
+					reg = nil
+				}
+			}
+		}
+		// A server named by any visible skill's `mcps:` is skill-gated: its tools
+		// are deferred + locked (not in the global block) until that skill loads.
+		gated := map[string]bool{}
+		if reg != nil {
+			for _, s := range reg.List() {
+				for _, srv := range s.MCPs {
+					if k := mcpGateKey(srv); k != "" {
+						gated[k] = true
 					}
 				}
 			}
-			// A server named by any visible skill's `mcps:` is skill-gated: its tools
-			// are deferred + locked (not in the global block) until that skill loads.
-			gated := map[string]bool{}
-			if reg != nil {
-				for _, s := range reg.List() {
-					for _, srv := range s.MCPs {
-						if k := mcpGateKey(srv); k != "" {
-							gated[k] = true
-						}
-					}
-				}
-			}
+		}
 
-			// --- mcp: connect enabled servers that are directly visible to this agent
-			// OR skill-gated (named in a visible skill's mcps field). Directly-visible
-			// and NOT gated → global (unlocked from session start). Skill-gated →
-			// deferred until that skill is invoked (regardless of direct visibility).
-			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
-			want := idSet(mcpIDs)
-			all, _ := pg.ListMCP()
-			for _, m := range all {
-				if !m.Enabled {
+		// --- mcp: connect enabled servers that are directly visible to this agent
+		// OR skill-gated (named in a visible skill's mcps field). Directly-visible
+		// and NOT gated → global (unlocked from session start). Skill-gated →
+		// deferred until that skill is invoked (regardless of direct visibility).
+		mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
+		want := idSet(mcpIDs)
+		all, _ := pg.ListMCP()
+		for _, m := range all {
+			if !m.Enabled {
+				continue
+			}
+			directVisible := want[m.ID]
+			skillGated := gated[mcpGateKey(m.Name)]
+			if !directVisible && !skillGated {
+				continue // neither directly visible nor referenced by a visible skill
+			}
+			// The browser MCP drives the shared browser the operator can watch and
+			// take over, instead of a private headless one (sharedbrowser.go).
+			dial, shared := m, false
+			if browser != nil && isSharedBrowserMCP(m) {
+				if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
+					log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 					continue
 				}
-				directVisible := want[m.ID]
-				skillGated := gated[mcpGateKey(m.Name)]
-				if !directVisible && !skillGated {
-					continue // neither directly visible nor referenced by a visible skill
+				var revoke func()
+				dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
+				if revoke != nil {
+					browserRevokes = append(browserRevokes, revoke)
 				}
-				// The browser MCP drives the shared browser the operator can watch and
-				// take over, instead of a private headless one (sharedbrowser.go).
-				dial, shared := m, false
-				if browser != nil && isSharedBrowserMCP(m) {
-					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
-						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
-						continue
-					}
-					var revoke func()
-					dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
-					if revoke != nil {
-						browserRevokes = append(browserRevokes, revoke)
-					}
-					if dial == nil {
-						// Explicit headed configuration failed; do not fall back to the
-						// stock headless browser MCP.
-						continue
-					}
-					usedSharedBrowser = usedSharedBrowser || shared
+				if dial == nil {
+					// Explicit headed configuration failed; do not fall back to the
+					// stock headless browser MCP.
+					continue
 				}
-				if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) &&
-					taskBrowserProxy != nil && browserRunInfo.TaskID != 0 {
-					// The default private headless Playwright MCP gets a per-task
-					// loopback proxy: task-scoped HMAC credentials, policy dial and
-					// Chromium background filtering, with no unscoped capture route.
-					bp, perr := taskBrowserProxy(strconv.FormatInt(browserRunInfo.TaskID, 10))
-					if perr != nil {
-						log.Printf("[browser] task-scoped browser proxy unavailable for task %d: %v", browserRunInfo.TaskID, perr)
-						continue
-					}
-					if bp != nil {
-						dial = browserMCPRowWithProxy(m, bp.AuthURL())
-						if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
-							log.Printf("[browser] Playwright capture CA pin unavailable for task %d: %v", browserRunInfo.TaskID, caErr)
-						} else {
-							dial = withCA
-							if cleanupCA != nil {
-								browserRevokes = append(browserRevokes, cleanupCA)
-							}
+				usedSharedBrowser = usedSharedBrowser || shared
+			}
+			if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) &&
+				taskBrowserProxy != nil && browserRunInfo.TaskID != 0 {
+				// The default private headless Playwright MCP gets a per-task
+				// loopback proxy: task-scoped HMAC credentials, policy dial and
+				// Chromium background filtering, with no unscoped capture route.
+				bp, perr := taskBrowserProxy(strconv.FormatInt(browserRunInfo.TaskID, 10))
+				if perr != nil {
+					log.Printf("[browser] task-scoped browser proxy unavailable for task %d: %v", browserRunInfo.TaskID, perr)
+					continue
+				}
+				if bp != nil {
+					dial = browserMCPRowWithProxy(m, bp.AuthURL())
+					if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
+						log.Printf("[browser] Playwright capture CA pin unavailable for task %d: %v", browserRunInfo.TaskID, caErr)
+					} else {
+						dial = withCA
+						if cleanupCA != nil {
+							browserRevokes = append(browserRevokes, cleanupCA)
 						}
-						browserRevokes = append(browserRevokes, func() { _ = bp.Close() })
 					}
+					browserRevokes = append(browserRevokes, func() { _ = bp.Close() })
 				}
-				var cl mcpClient
+			}
+			var cl mcpClient
+			if shared {
+				// A prepared shared-browser MCP is a narrowly scoped panel-owned
+				// client: it can only reach the run's authenticated loopback CDP
+				// endpoint, and every browser tool is wrapped by sharedBrowserTool.
+				cl, err = connectPreparedSharedBrowserMCP(ctx, dial, priv)
+			} else {
+				cl, err = connectMCP(ctx, dial, priv)
+			}
+			if err != nil {
+				logMCPFailure(m.Name, "connect", err)
+				_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
+				continue
+			}
+			closers = append(closers, cl)
+			ts, err := cl.Tools(ctx)
+			if err != nil {
+				handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
+				continue
+			}
+			_ = pg.UpdateMCPHealth(m.ID, true, "")
+			if shared {
+				ts = filterSharedBrowserTools(ts)
+			}
+			syncMCPToolCache(pg.SaveMCPTools, m, ts)
+			for _, t := range ts {
+				// MCP tools return target-influenced content (browser pages, remote
+				// analyses). Flag it in the description (cached prompt + on-demand
+				// schema) so the model treats their output as data, not instructions.
+				desc := t.Description() + mcpUntrustedNote
+				tool := t
 				if shared {
-					// A prepared shared-browser MCP is a narrowly scoped panel-owned
-					// client: it can only reach the run's authenticated loopback CDP
-					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
-					cl, err = connectPreparedSharedBrowserMCP(ctx, dial, priv)
-				} else {
-					cl, err = connectMCP(ctx, dial, priv)
+					desc += sharedBrowserToolNote
+					tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 				}
-				if err != nil {
-					logMCPFailure(m.Name, "connect", err)
-					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
-					continue
+				extra = append(extra, agent.DecorateTool(tool, desc, nil))
+				allNames = append(allNames, t.Name())
+				if k := mcpGateKey(m.Name); k != "" {
+					serverTools[k] = append(serverTools[k], t.Name())
 				}
-				closers = append(closers, cl)
-				ts, err := cl.Tools(ctx)
-				if err != nil {
-					handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
-					continue
+				if directVisible && !skillGated {
+					// directly visible and not gated → available from session start
+					globalNames = append(globalNames, t.Name())
+					globalSet[t.Name()] = true
 				}
-				_ = pg.UpdateMCPHealth(m.ID, true, "")
-				if shared {
-					ts = filterSharedBrowserTools(ts)
-				}
-				syncMCPToolCache(pg.SaveMCPTools, m, ts)
-				for _, t := range ts {
-					// MCP tools return target-influenced content (browser pages, remote
-					// analyses). Flag it in the description (cached prompt + on-demand
-					// schema) so the model treats their output as data, not instructions.
-					desc := t.Description() + mcpUntrustedNote
-					tool := t
-					if shared {
-						desc += sharedBrowserToolNote
-						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
-					}
-					extra = append(extra, agent.DecorateTool(tool, desc, nil))
-					allNames = append(allNames, t.Name())
-					if k := mcpGateKey(m.Name); k != "" {
-						serverTools[k] = append(serverTools[k], t.Name())
-					}
-					if directVisible && !skillGated {
-						// directly visible and not gated → available from session start
-						globalNames = append(globalNames, t.Name())
-						globalSet[t.Name()] = true
-					}
-					// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
-				}
+				// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
 			}
 		}
 

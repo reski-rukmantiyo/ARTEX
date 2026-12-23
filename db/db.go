@@ -434,18 +434,43 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 	return d.SetSetting("asset_intercept_default_rules_v1", "done")
 }
 
+// skillDefaultAgents are the built-in agents that see every shipped skill by
+// default. Policy: maximal skill access — the orchestrators (mainagent, auto) read
+// skill instructions to steer and dispatch well, and the executors (planner,
+// worker, pentest) can follow them directly. An operator can still narrow any
+// agent's set per-skill in the UI; the insert-if-absent seed never resurrects an
+// explicit toggle-off.
+var skillDefaultAgents = []string{"mainagent", "planner", "auto", "worker", "pentest"}
+
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
 // filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
-// binding. Skills omitted here (e.g. playwright-cli, scopesentry) ship invisible by
-// default — the user turns them on per-agent when needed. scopesentry additionally
-// declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
-// that MCP is enabled/configured.
+// binding. Every shipped skill is listed here so it is usable out of the box by all
+// default agents; a skill directory added under SkillDir without an entry here stays
+// invisible until it is added to this map (the seed is insert-if-absent, so an
+// explicit toggle-off is never resurrected). scopesentry additionally declares
+// `mcps: ScopeSentry`, which only takes effect once it's visible and that MCP is
+// enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":       {"pentest", "worker"},
-	"android-surface": {"pentest", "worker"},
-	"android-device":  {"pentest", "worker"},
-	"greybox-source":  {"pentest", "worker"},
+	"ai-app-security":         skillDefaultAgents,
+	"android-device":          skillDefaultAgents,
+	"android-surface":         skillDefaultAgents,
+	"api-recon":               skillDefaultAgents,
+	"api-security":            skillDefaultAgents,
+	"bbot-recon":              skillDefaultAgents,
+	"codeaudit":               skillDefaultAgents,
+	"edr-bypass-re":           skillDefaultAgents,
+	"finding-evidence":        skillDefaultAgents,
+	"ghidra":                  skillDefaultAgents,
+	"greybox-source":          skillDefaultAgents,
+	"gsc-sast":                skillDefaultAgents,
+	"homoglyph":               skillDefaultAgents,
+	"nuclei-scan":             skillDefaultAgents,
+	"patch-diff":              skillDefaultAgents,
+	"playwright-cli":          skillDefaultAgents,
+	"rea":                     skillDefaultAgents,
+	"scopesentry":             skillDefaultAgents,
+	"third-party-code-review": skillDefaultAgents,
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
