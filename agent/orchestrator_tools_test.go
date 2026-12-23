@@ -71,7 +71,12 @@ func toolNameSet(tools []actool.CoreTool) map[string]bool {
 }
 
 // TestOrchestratorAgentsExcludeExecutionTools pins issue #544:
-//   - auto receives only its orchestration/domain tools (no DefaultTools, no WebFetch, no Skill);
+//   - auto receives its orchestration/domain tools plus no execution tools (no
+//     DefaultTools, no WebFetch). The Skill meta-tool and skill-gated MCPs are
+//     NOT in this forbidden set any more: they are visibility-driven (the server's
+//     augment hook adds them when the DB makes skills/MCPs visible to the agent),
+//     so auto can load skill instructions to steer/dispatch well. That wiring is
+//     pinned end-to-end in server/orchestrator_tools_test.go.
 //   - mainagent receives MainAgentTools only (no DefaultTools, no WebFetch);
 //   - solo pentest, custom chat assistants, and workers keep Bash and WebFetch.
 func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
@@ -95,7 +100,11 @@ func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 	})
 
 	workDir := t.TempDir()
-	forbiddenForOrchestrators := []string{"Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "WebFetch", "Skill"}
+	// Execution tools only. "Skill" is deliberately absent: it is a meta-tool that
+	// loads instructions (no execution), and since the skill-visibility fix it is
+	// offered to orchestrators too when the DB makes skills visible — see the
+	// server-level test for that wiring.
+	forbiddenForOrchestrators := []string{"Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "WebFetch"}
 
 	t.Run("auto chat gets orchestration tools only", func(t *testing.T) {
 		prov := &captureToolNamesProvider{}

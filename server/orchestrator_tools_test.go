@@ -58,9 +58,11 @@ func (p *captureToolsLLM) Stream(_ context.Context, req llm.CompletionRequest) i
 // TestServerOrchestratorToolsAndCrossTaskGoals verifies issue #544 end-to-end
 // with the real server tool wiring (wireAgentAugment + wireTools +
 // seedOrchestrationTools) against Postgres:
-//   - auto receives spawn_task, add_task_hint, set_goals, set_constraints and
-//     never receives Bash/Read/Write/Edit/WebFetch/Skill/shell_open even when a
-//     skill is visible in the DB or interactive_shell=true is set on auto;
+//   - auto receives spawn_task, add_task_hint, set_goals, set_constraints and the
+//     Skill meta-tool (skills are visibility-driven now, so auto loads skill
+//     instructions to steer/dispatch), but never receives
+//     Bash/Read/Write/Edit/WebFetch/shell_open even when a skill is visible in the
+//     DB or interactive_shell=true is set on auto;
 //   - auto's delegated set_goals and set_constraints write to the target task;
 //   - mainagent never receives Bash/Write/Edit/WebFetch/shell_open;
 //   - pentest and worker keep Bash, WebFetch, Skill, and shell_open.
@@ -119,12 +121,15 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 		t.Fatal(err)
 	}
 	autoTools := autoProv.set()
-	for _, want := range []string{"spawn_task", "add_task_hint", "set_goals", "set_constraints", "list_tasks", "get_task_graph", "list_task_findings", "list_assets"} {
+	// Skill is now in the "want" set: skills are visibility-driven, and the test
+	// made the fixture skill visible to auto, so auto loads skill instructions
+	// (a meta-tool, not an execution tool) like every other agent.
+	for _, want := range []string{"spawn_task", "add_task_hint", "set_goals", "set_constraints", "list_tasks", "get_task_graph", "list_task_findings", "list_assets", "Skill"} {
 		if !autoTools[want] {
 			t.Errorf("auto missing %q", want)
 		}
 	}
-	for _, bad := range []string{"Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "WebFetch", "Skill", "shell_open", "shell_send"} {
+	for _, bad := range []string{"Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "WebFetch", "shell_open", "shell_send"} {
 		if autoTools[bad] {
 			t.Errorf("auto must not expose %q", bad)
 		}
@@ -142,7 +147,9 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 		t.Fatal(err)
 	}
 	mainTools := mainProv.set()
-	for _, want := range []string{"graph_overview", "add_hint", "add_intent", "set_goals", "set_constraints"} {
+	// "Skill" is in the want set: mainagent is no longer skill-less — with the
+	// fixture skill visible to it, the orchestrator loads skill instructions too.
+	for _, want := range []string{"graph_overview", "add_hint", "add_intent", "set_goals", "set_constraints", "Skill"} {
 		if !mainTools[want] {
 			t.Errorf("mainagent missing %q", want)
 		}

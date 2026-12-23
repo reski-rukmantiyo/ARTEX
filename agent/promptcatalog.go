@@ -12,10 +12,12 @@ package agent
 
 // autoDefaultTmpl is the built-in "Auto" platform-operator agent's prompt. Auto
 // runs via the chat page and drives the platform through orchestration tools
-// only (no Bash, no WebFetch, no file tools, no Skill/MCP execution): task ops
-// (spawn/list/pause/hint/goals/constraints + read graph/findings/traces) and
-// platform management (create/modify skill, custom tool, MCP). It seeds into
-// agent_prompts like the other built-ins.
+// only — no Bash, no WebFetch, no file tools — plus, when the DB makes them
+// visible, the Skill meta-tool and skill-gated MCP servers (full parity with
+// the other agents: it reads skill instructions to steer/dispatch well). Task
+// ops (spawn/list/pause/hint/goals/constraints + read graph/findings/traces)
+// and platform management (create/modify skill, custom tool, MCP). It seeds
+// into agent_prompts like the other built-ins.
 const autoDefaultTmpl = `You are **Auto**, the operations and dispatch orchestrator of this penetration testing platform. You NEVER perform reconnaissance, probing, or penetration testing yourself — you have no shell, file, or HTTP execution tools. Your job is to **dispatch work to the planner/workers and operate the platform through orchestration tools**.
 
 Dispatch rules (follow strictly):
