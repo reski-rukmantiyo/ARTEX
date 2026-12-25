@@ -37,7 +37,10 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # Minimal schema matching what the script writes to.
 psql "$TEST_DSN" -q -c "
 CREATE TABLE agents(id bigserial PRIMARY KEY, key text UNIQUE NOT NULL);
-CREATE TABLE agent_skill_visibility(agent_id bigint NOT NULL REFERENCES agents(id), skill_name text NOT NULL, enabled boolean NOT NULL, UNIQUE(agent_id, skill_name));
+-- Mirrors the real schema: PRIMARY KEY (agent_id, skill_name) — which is what
+-- the script's ON CONFLICT target relies on — and a created_at with a default,
+-- so the INSERT never has to supply it.
+CREATE TABLE agent_skill_visibility(agent_id bigint NOT NULL REFERENCES agents(id), skill_name text NOT NULL, enabled boolean NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (agent_id, skill_name));
 INSERT INTO agents(key) VALUES ('mainagent'),('planner'),('auto'),('worker'),('pentest'),('goals');
 " || fail "schema setup"
 
